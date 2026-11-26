@@ -11,9 +11,9 @@
       "description": "以私人回覆分頁查看指令清單，或輸入單一指令名稱查詢其用法與說明。"
     },
     {
-      "name": "/sys-home",
-      "usage": "/sys-home",
-      "description": "從 Discord 文字頻道或私訊直接啟動雲豹的窩 Activity。"
+      "name": "/system",
+      "usage": "/system",
+      "description": "以私人 Embed 顯示雲豹的窩、倉儲與報帳系統連結按鈕。"
     },
     {
       "name": "/create-channel",

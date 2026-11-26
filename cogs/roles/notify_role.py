@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 
 import discord
@@ -44,8 +45,13 @@ logger = logging.getLogger(__name__)
 class NotifyRole(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+        self._notify_role_message_id: int | None = None
+        self._reconcile_lock = asyncio.Lock()
 
     async def cog_load(self) -> None:
+        await self.ensure_notify_role_card()
+
+    async def ensure_notify_role_card(self) -> discord.Message:
         channel = await get_text_channel(self.bot, REQUEST_CHANNEL_ID)
         if self.bot.user is None:
             raise RuntimeError("Bot user is unavailable while loading notify role cog")
@@ -89,6 +95,8 @@ class NotifyRole(commands.Cog):
             for emoji, _, _ in NOTIFY_ROLE_OPTIONS:
                 if emoji.id not in existing_emoji_ids:
                     await notify_role_card.add_reaction(emoji)
+            self._notify_role_message_id = notify_role_card.id
+            return notify_role_card
         except discord.HTTPException:
             logger.exception(
                 "Failed to check or publish notification role card "
@@ -96,6 +104,157 @@ class NotifyRole(commands.Cog):
                 REQUEST_CHANNEL_ID,
             )
             raise
+
+    @commands.Cog.listener()
+    async def on_ready(self) -> None:
+        await self.reconcile_notify_role_reactions()
+
+    @commands.Cog.listener()
+    async def on_resumed(self) -> None:
+        await self.reconcile_notify_role_reactions()
+
+    async def reconcile_notify_role_reactions(self) -> None:
+        if self._reconcile_lock.locked():
+            logger.debug("Notification role reconciliation is already running")
+            return
+
+        async with self._reconcile_lock:
+            if self.bot.user is None:
+                logger.error("Cannot reconcile notification roles without bot user")
+                return
+
+            try:
+                channel = await get_text_channel(self.bot, REQUEST_CHANNEL_ID)
+                if self._notify_role_message_id is None:
+                    message = await self.ensure_notify_role_card()
+                else:
+                    try:
+                        message = await channel.fetch_message(
+                            self._notify_role_message_id
+                        )
+                    except discord.NotFound:
+                        logger.warning(
+                            "Notification role card %s was not found; "
+                            "searching for or recreating it",
+                            self._notify_role_message_id,
+                        )
+                        message = await self.ensure_notify_role_card()
+
+                if message.author.id != self.bot.user.id or not any(
+                    embed.footer.text == NOTIFY_ROLE_CARD_FOOTER
+                    for embed in message.embeds
+                ):
+                    logger.warning(
+                        "Stored notification role card %s is invalid; "
+                        "searching for or recreating it",
+                        message.id,
+                    )
+                    message = await self.ensure_notify_role_card()
+
+                guild = message.guild
+                if guild is None:
+                    logger.error(
+                        "Notification role card %s is not in a guild",
+                        message.id,
+                    )
+                    return
+
+                reactions_by_emoji_id = {
+                    reaction.emoji.id: reaction
+                    for reaction in message.reactions
+                    if isinstance(reaction.emoji, discord.PartialEmoji)
+                }
+                for emoji, role_id, _ in NOTIFY_ROLE_OPTIONS:
+                    reaction = reactions_by_emoji_id.get(emoji.id)
+                    if reaction is None:
+                        logger.warning(
+                            "Notification role card %s is missing reaction %s",
+                            message.id,
+                            emoji.id,
+                        )
+                        continue
+
+                    role = guild.get_role(role_id)
+                    if role is None:
+                        logger.error(
+                            "Notification role %s is not present in guild %s",
+                            role_id,
+                            guild.id,
+                        )
+                        continue
+
+                    scanned_count = 0
+                    added_count = 0
+                    try:
+                        async for user in reaction.users(limit=None):
+                            if user.bot:
+                                continue
+                            scanned_count += 1
+                            member = (
+                                user
+                                if isinstance(user, discord.Member)
+                                else guild.get_member(user.id)
+                            )
+                            if member is None:
+                                try:
+                                    member = await guild.fetch_member(user.id)
+                                except discord.NotFound:
+                                    logger.info(
+                                        "Skipping notification-role reaction "
+                                        "from departed user %s",
+                                        user.id,
+                                    )
+                                    continue
+                                except discord.HTTPException:
+                                    logger.exception(
+                                        "Failed to fetch member %s while "
+                                        "reconciling notification role %s",
+                                        user.id,
+                                        role_id,
+                                    )
+                                    continue
+                            if role in member.roles:
+                                continue
+                            try:
+                                await member.add_roles(
+                                    role,
+                                    reason=(
+                                        "Restored notification role from "
+                                        "existing panel reaction after reconnect"
+                                    ),
+                                )
+                            except discord.HTTPException:
+                                logger.exception(
+                                    "Failed to restore notification role %s "
+                                    "for member %s",
+                                    role_id,
+                                    user.id,
+                                )
+                                continue
+                            added_count += 1
+                    except discord.HTTPException:
+                        logger.exception(
+                            "Failed to reconcile notification role %s "
+                            "from reaction %s on message %s",
+                            role_id,
+                            emoji.id,
+                            message.id,
+                        )
+                        continue
+
+                    logger.info(
+                        "Reconciled notification role %s from reaction %s "
+                        "on message %s: checked %s member(s), restored %s role(s)",
+                        role_id,
+                        emoji.id,
+                        message.id,
+                        scanned_count,
+                        added_count,
+                    )
+            except (discord.HTTPException, TypeError):
+                logger.exception(
+                    "Failed to reconcile notification roles after reconnect"
+                )
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(
