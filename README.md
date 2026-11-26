@@ -111,7 +111,7 @@
 
 ### 本機核准更新與自動重啟
 
-Bot 每小時會從 `origin` 抓取 `.env` 中 `UPDATE_BRANCH` 指定的分支。發現新提交時，會私訊 `UPDATE_OWNER_ID` 顯示審核卡片；只有按下「確認更新」才會檢查工作目錄、以 fast-forward 方式更新程式並安裝 `requirements.txt`。更新完成後可選擇「立即重啟」或「暫不重啟」；已是最新版本時也可使用 `!update` 開啟重啟選項。管理員須以私訊 Bot `!update` 立即檢查；這不會略過更新核准。拒絕或 15 分鐘內未審核都不會更新。有未提交的本機變更時會中止，不會 stash 或覆寫。
+Bot 每小時會從 `origin` 抓取 `.env` 中 `UPDATE_BRANCH` 指定的分支。發現新提交時，會私訊 `UPDATE_OWNER_ID` 顯示審核卡片；只有按下「確認更新」才會檢查工作目錄、以 fast-forward 方式更新程式並安裝 `requirements.txt`。更新完成後可選擇「立即重啟」、「暫不重啟」或「發布更新通知」；已是最新版本時也可使用 `!update` 開啟相同的操作選項。通知表單支援 Markdown，會以一次性 Webhook 發送至 GAS 的 `NOTIFY_CHANNEL_ID`，並提及 `NOTIFY_ROLE_ID` 第四個身分組；發布通知不會改變 Bot 的重啟狀態。Bot 需要在推播頻道具有「管理 Webhook」權限。管理員須以私訊 Bot `!update` 立即檢查；這不會略過更新核准。拒絕或 15 分鐘內未審核都不會更新。有未提交的本機變更時會中止，不會 stash 或覆寫。
 
 自動更新必須在真正的 Git clone 工作目錄執行；GitHub 的 **Download ZIP／分支壓縮檔不包含 `.git` 資料**，因此 Bot 無法讀取分支、執行 `git fetch` 或更新。ZIP 下載版本仍可手動啟動，但自動更新會停用，私訊 `!update` 會回報此原因。若要使用自動更新，請先停止舊 Bot，從 PowerShell 在要放置專案的目錄執行：
 

@@ -10,11 +10,26 @@ from pathlib import Path
 import discord
 from discord.ext import commands, tasks
 
-from cogs._config import required_snowflake
+from cogs._config import required_snowflake, required_snowflake_list
+from cogs._discord import get_text_channel
 
 
 BASE_DIR = Path(__file__).resolve().parents[2]
 UPDATE_OWNER_ID = required_snowflake("UPDATE_OWNER_ID")
+NOTIFY_CHANNEL_ID = required_snowflake("NOTIFY_CHANNEL_ID")
+NOTIFY_ROLE_IDS = required_snowflake_list("NOTIFY_ROLE_ID")
+if len(NOTIFY_ROLE_IDS) < 4:
+    raise RuntimeError("NOTIFY_ROLE_ID must contain at least four Discord role IDs")
+UPDATE_NOTIFICATION_ROLE_ID = NOTIFY_ROLE_IDS[3]
+UPDATE_NOTIFICATION_MENTION = f"<@&{UPDATE_NOTIFICATION_ROLE_ID}>"
+MAX_UPDATE_NOTIFICATION_TEXT_LENGTH = (
+    2000 - len(UPDATE_NOTIFICATION_MENTION) - 1
+)
+UPDATE_NOTIFICATION_AVATAR_URL = (
+    "https://raw.githubusercontent.com/ElvisTang0823/unipards_discord/"
+    "master/assets/notify/3.png"
+)
+UPDATE_NOTIFICATION_WEBHOOK_NAME = "Bot更新推播通知"
 UPDATE_BRANCH = os.getenv("UPDATE_BRANCH", "master").strip()
 UPDATE_TIMEOUT_SECONDS = 600
 PROMPT_TIMEOUT_SECONDS = 900
@@ -27,6 +42,10 @@ class UpdateError(RuntimeError):
 
 
 class GitCheckoutError(UpdateError):
+    pass
+
+
+class UpdateNotificationWebhookCleanupError(UpdateError):
     pass
 
 
@@ -75,6 +94,52 @@ async def run_process(
         stdout.decode("utf-8", errors="replace").strip(),
         stderr.decode("utf-8", errors="replace").strip(),
     )
+
+
+async def send_update_notification(
+    bot: discord.Client,
+    text: str,
+) -> None:
+    channel = await get_text_channel(bot, NOTIFY_CHANNEL_ID)
+    role = channel.guild.get_role(UPDATE_NOTIFICATION_ROLE_ID)
+    if role is None:
+        raise UpdateError(
+            "The fourth NOTIFY_ROLE_ID role is not present in the notification server"
+        )
+
+    content = f"{UPDATE_NOTIFICATION_MENTION}\n{text}"
+    if len(content) > 2000:
+        raise UpdateError("The notification exceeds Discord's 2000-character limit")
+
+    webhook = await channel.create_webhook(
+        name=UPDATE_NOTIFICATION_WEBHOOK_NAME,
+        reason="Send one-time Bot update announcement",
+    )
+    delivered = False
+    try:
+        await webhook.send(
+            content=content,
+            username=UPDATE_NOTIFICATION_WEBHOOK_NAME,
+            avatar_url=UPDATE_NOTIFICATION_AVATAR_URL,
+            allowed_mentions=discord.AllowedMentions(
+                everyone=False,
+                users=False,
+                roles=[role],
+                replied_user=False,
+            ),
+            wait=True,
+        )
+        delivered = True
+    finally:
+        try:
+            await webhook.delete(reason="Remove one-time update announcement webhook")
+        except discord.HTTPException as error:
+            logger.exception("Unable to delete one-time update announcement webhook")
+            if delivered:
+                raise UpdateNotificationWebhookCleanupError(
+                    "The notification was sent, but its temporary webhook could "
+                    "not be deleted"
+                ) from error
 
 
 class UpdateManager(commands.Cog):
@@ -529,6 +594,64 @@ class UpdateApprovalView(discord.ui.View):
         self.manager.dismiss_commit(self.expected_commit)
 
 
+class UpdateNotificationModal(discord.ui.Modal, title="發布 Bot 更新通知"):
+    notification_text = discord.ui.Label(
+        text="通知內容（支援 Markdown）",
+        component=discord.ui.TextInput(
+            style=discord.TextStyle.paragraph,
+            placeholder="輸入要發布的更新內容",
+            min_length=1,
+            max_length=MAX_UPDATE_NOTIFICATION_TEXT_LENGTH,
+            required=True,
+        ),
+    )
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        if interaction.user.id != UPDATE_OWNER_ID:
+            await interaction.response.send_message(
+                "只有指定管理員可以發布更新通知。",
+                ephemeral=True,
+            )
+            return
+
+        text = str(self.notification_text.component.value)
+        if not text.strip():
+            await interaction.response.send_message(
+                "通知內容不可空白。",
+                ephemeral=True,
+            )
+            return
+
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            await send_update_notification(interaction.client, text)
+        except UpdateNotificationWebhookCleanupError:
+            logger.exception(
+                "Update announcement was sent, but webhook cleanup failed"
+            )
+            await interaction.followup.send(
+                "通知已送出，但一次性 Webhook 未能刪除；請管理員檢查頻道權限。",
+                ephemeral=True,
+            )
+        except UpdateError as error:
+            logger.error("Unable to publish update announcement: %s", error)
+            await interaction.followup.send(
+                f"通知未能送出：{error}",
+                ephemeral=True,
+            )
+        except (discord.HTTPException, TypeError):
+            logger.exception("Unable to publish update announcement")
+            await interaction.followup.send(
+                "通知未能送出，請確認 Bot 在推播頻道具有管理 Webhook 權限。",
+                ephemeral=True,
+            )
+        else:
+            await interaction.followup.send(
+                "更新通知已發布；Bot 的重啟狀態未變更。",
+                ephemeral=True,
+            )
+
+
 class RestartApprovalView(discord.ui.View):
     def __init__(self, manager: UpdateManager) -> None:
         super().__init__(timeout=RESTART_PROMPT_TIMEOUT_SECONDS)
@@ -542,7 +665,7 @@ class RestartApprovalView(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != UPDATE_OWNER_ID:
             await interaction.response.send_message(
-                "只有指定管理員可以選擇是否重啟 Bot。",
+                "只有指定管理員可以操作此更新提示。",
                 ephemeral=True,
             )
             return False
@@ -612,6 +735,18 @@ class RestartApprovalView(discord.ui.View):
                     ephemeral=True,
                 )
         self.stop()
+
+    @discord.ui.button(
+        label="發布更新通知",
+        style=discord.ButtonStyle.primary,
+    )
+    async def publish_notification(
+        self,
+        interaction: discord.Interaction,
+        button: discord.ui.Button[RestartApprovalView],
+    ) -> None:
+        del button
+        await interaction.response.send_modal(UpdateNotificationModal())
 
     async def on_timeout(self) -> None:
         self.disable_buttons()
