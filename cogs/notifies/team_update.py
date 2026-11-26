@@ -26,6 +26,11 @@ TARGET_ROLE_ID = NOTIFY_ROLE_IDS[0]
 POLL_INTERVAL_SECONDS = 60
 MAX_PAGE_BYTES = 2 * 1024 * 1024
 TEAM_UPDATE_LABEL = re.compile(r"Team\s+Update\s+(\d+)", re.IGNORECASE)
+WEBHOOK_NAME = "TeamUpdate推播通知"
+WEBHOOK_AVATAR_URL = (
+    "https://raw.githubusercontent.com/ElvisTang0823/unipards_discord/"
+    "master/assets/notify/0.png"
+)
 logger = logging.getLogger(__name__)
 
 
@@ -101,6 +106,46 @@ def select_pending_team_updates(
         for entry in entries
         if entry.link not in known_links
     ]
+
+
+async def send_team_update_notification(
+    channel: discord.TextChannel,
+    embed: discord.Embed,
+    allowed_mentions: discord.AllowedMentions,
+) -> discord.WebhookMessage:
+    webhook: discord.Webhook | None = None
+    try:
+        webhook = await channel.create_webhook(
+            name=WEBHOOK_NAME,
+            reason="Publish FRC Team Update notification",
+        )
+        if webhook.token is None:
+            raise RuntimeError("Discord did not return a webhook token")
+        sent_message = await webhook.send(
+            content=(
+                ":loudspeaker: FRC的Team Update更新囉！"
+                "來看看最新的規則更動！"
+                f"<@&{TARGET_ROLE_ID}>"
+            ),
+            embed=embed,
+            username=WEBHOOK_NAME,
+            avatar_url=WEBHOOK_AVATAR_URL,
+            allowed_mentions=allowed_mentions,
+            wait=True,
+        )
+        if sent_message is None:
+            raise RuntimeError("Discord did not return the sent Team Update message")
+    finally:
+        if webhook is not None:
+            try:
+                await webhook.delete(
+                    reason="FRC Team Update notification was sent"
+                )
+            except discord.HTTPException:
+                logger.exception(
+                    "Unable to delete temporary Team Update webhook"
+                )
+    return sent_message
 
 
 class TeamUpdateNotifier(commands.Cog):
@@ -184,16 +229,16 @@ class TeamUpdateNotifier(commands.Cog):
             )
             embed.set_footer(text=entry.link)
             try:
-                sent_message = await channel.send(
-                    content=(
-                        ":loudspeaker: FRC的Team Update更新囉！"
-                        "來看看最新的規則更動！"
-                        f"<@&{TARGET_ROLE_ID}>"
-                    ),
-                    embed=embed,
-                    allowed_mentions=allowed_mentions,
+                sent_message = await send_team_update_notification(
+                    channel,
+                    embed,
+                    allowed_mentions,
                 )
-            except (discord.Forbidden, discord.HTTPException):
+            except (
+                discord.Forbidden,
+                discord.HTTPException,
+                RuntimeError,
+            ):
                 logger.exception(
                     "Unable to send FRC Team Update %s",
                     entry.number,

@@ -30,6 +30,11 @@ TARGET_ROLE_ID = NOTIFY_ROLE_IDS[1]
 POLL_INTERVAL_SECONDS = 60
 MAX_FEED_BYTES = 2 * 1024 * 1024
 FOOTER_PREFIX = "FIRST RSS ID: "
+WEBHOOK_NAME = "FRCblog推播通知"
+WEBHOOK_AVATAR_URL = (
+    "https://raw.githubusercontent.com/ElvisTang0823/unipards_discord/"
+    "master/assets/notify/1.png"
+)
 logger = logging.getLogger(__name__)
 
 
@@ -121,6 +126,54 @@ def parse_feed(payload: bytes) -> list[FeedEntry]:
     return entries
 
 
+def is_first_rss_message(message: discord.Message, bot_user_id: int) -> bool:
+    if message.author.id == bot_user_id:
+        return True
+    return (
+        message.webhook_id is not None
+        and message.author.name == WEBHOOK_NAME
+    )
+
+
+async def send_first_rss_notification(
+    channel: discord.TextChannel,
+    embed: discord.Embed,
+    allowed_mentions: discord.AllowedMentions,
+) -> discord.WebhookMessage:
+    webhook: discord.Webhook | None = None
+    try:
+        webhook = await channel.create_webhook(
+            name=WEBHOOK_NAME,
+            reason="Publish FIRST blog RSS notification",
+        )
+        if webhook.token is None:
+            raise RuntimeError("Discord did not return a webhook token")
+        sent_message = await webhook.send(
+            content=(
+                f":loudspeaker: FRC部落格更新囉！來看看最新的文章~ "
+                f"<@&{TARGET_ROLE_ID}>"
+            ),
+            embed=embed,
+            username=WEBHOOK_NAME,
+            avatar_url=WEBHOOK_AVATAR_URL,
+            allowed_mentions=allowed_mentions,
+            wait=True,
+        )
+        if sent_message is None:
+            raise RuntimeError("Discord did not return the sent FIRST RSS message")
+    finally:
+        if webhook is not None:
+            try:
+                await webhook.delete(
+                    reason="FIRST blog RSS notification was sent"
+                )
+            except discord.HTTPException:
+                logger.exception(
+                    "Unable to delete temporary FIRST RSS webhook"
+                )
+    return sent_message
+
+
 class FirstRss(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -193,7 +246,7 @@ class FirstRss(commands.Cog):
             return
         try:
             async for message in channel.history(limit=history_limit):
-                if message.author.id != bot_user.id:
+                if not is_first_rss_message(message, bot_user.id):
                     continue
                 for embed in message.embeds:
                     footer_text = embed.footer.text or ""
@@ -263,15 +316,16 @@ class FirstRss(commands.Cog):
             embed.set_image(url=entry.image_url)
             embed.set_footer(text=f"{FOOTER_PREFIX}{entry.guid}")
             try:
-                sent_message = await channel.send(
-                    content=(
-                        f":loudspeaker: FRC部落格更新囉！來看看最新的文章~ "
-                        f"<@&{TARGET_ROLE_ID}>"
-                    ),
-                    embed=embed,
-                    allowed_mentions=allowed_mentions,
+                sent_message = await send_first_rss_notification(
+                    channel,
+                    embed,
+                    allowed_mentions,
                 )
-            except (discord.Forbidden, discord.HTTPException):
+            except (
+                discord.Forbidden,
+                discord.HTTPException,
+                RuntimeError,
+            ):
                 logger.exception(
                     "Unable to send FIRST RSS item with GUID %s",
                     entry.guid,
