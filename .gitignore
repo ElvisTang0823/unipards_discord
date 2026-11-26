@@ -4,7 +4,7 @@ venv/
 __pycache__/
 *.py[cod]
 *.sqlite3
-*.log
+logs/
 old_data/
 # Runtime database files, PostgreSQL data, and private backups
 data/
