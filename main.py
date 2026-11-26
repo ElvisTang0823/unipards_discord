@@ -94,6 +94,70 @@ class RateLimitUnavailable(commands.CommandError):
 
 
 class RateLimitedCommandTree(app_commands.CommandTree):
+    async def sync(
+        self,
+        *,
+        guild: discord.abc.Snowflake | None = None,
+    ) -> list[app_commands.AppCommand]:
+        if guild is not None:
+            return await super().sync(guild=guild)
+
+        if self.client.application_id is None:
+            raise app_commands.MissingApplicationID
+
+        application_id = self.client.application_id
+        commands_to_sync = self._get_all_commands()
+        if self.translator:
+            payload = [
+                await command.get_translated_payload(self, self.translator)
+                for command in commands_to_sync
+            ]
+        else:
+            payload = [command.to_dict(self) for command in commands_to_sync]
+
+        existing_commands = await self._http.get_global_commands(application_id)
+        entry_point_fields = (
+            "name",
+            "name_localizations",
+            "description",
+            "description_localizations",
+            "type",
+            "default_member_permissions",
+            "dm_permission",
+            "nsfw",
+            "integration_types",
+            "contexts",
+            "handler",
+        )
+        entry_points = [
+            {
+                key: command[key]
+                for key in entry_point_fields
+                if key in command
+            }
+            for command in existing_commands
+            if command.get("type") == 4
+        ]
+        payload.extend(entry_points)
+
+        try:
+            data = await self._http.bulk_upsert_global_commands(
+                application_id,
+                payload=payload,
+            )
+        except discord.HTTPException as error:
+            if error.status == 400 and error.code == 50035:
+                raise app_commands.CommandSyncFailure(
+                    error,
+                    commands_to_sync,
+                ) from None
+            raise
+
+        return [
+            app_commands.AppCommand(data=command, state=self._state)
+            for command in data
+        ]
+
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         command = interaction.command
         if command is None or interaction.user.bot:

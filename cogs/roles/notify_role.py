@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 import discord
 from discord.ext import commands
@@ -40,6 +41,7 @@ NOTIFY_ROLE_OPTIONS = tuple(
     )
 )
 logger = logging.getLogger(__name__)
+RECONCILE_BATCH_SIZE = 5
 
 
 class NotifyRole(commands.Cog):
@@ -159,6 +161,10 @@ class NotifyRole(commands.Cog):
                     )
                     return
 
+                logger.info(
+                    "Starting notification role reconciliation for message %s",
+                    message.id,
+                )
                 reactions_by_emoji_id = {
                     reaction.emoji.id: reaction
                     for reaction in message.reactions
@@ -185,53 +191,42 @@ class NotifyRole(commands.Cog):
 
                     scanned_count = 0
                     added_count = 0
+                    reaction_started_at = time.monotonic()
+                    user_batch: list[discord.User | discord.Member] = []
                     try:
                         async for user in reaction.users(limit=None):
                             if user.bot:
                                 continue
                             scanned_count += 1
-                            member = (
-                                user
-                                if isinstance(user, discord.Member)
-                                else guild.get_member(user.id)
-                            )
-                            if member is None:
-                                try:
-                                    member = await guild.fetch_member(user.id)
-                                except discord.NotFound:
-                                    logger.info(
-                                        "Skipping notification-role reaction "
-                                        "from departed user %s",
-                                        user.id,
+                            user_batch.append(user)
+                            if len(user_batch) == RECONCILE_BATCH_SIZE:
+                                results = await asyncio.gather(
+                                    *(
+                                        self.restore_role_for_reacting_user(
+                                            guild,
+                                            user,
+                                            role,
+                                            role_id,
+                                        )
+                                        for user in user_batch
                                     )
-                                    continue
-                                except discord.HTTPException:
-                                    logger.exception(
-                                        "Failed to fetch member %s while "
-                                        "reconciling notification role %s",
-                                        user.id,
+                                )
+                                added_count += sum(results)
+                                user_batch.clear()
+
+                        if user_batch:
+                            results = await asyncio.gather(
+                                *(
+                                    self.restore_role_for_reacting_user(
+                                        guild,
+                                        user,
+                                        role,
                                         role_id,
                                     )
-                                    continue
-                            if role in member.roles:
-                                continue
-                            try:
-                                await member.add_roles(
-                                    role,
-                                    reason=(
-                                        "Restored notification role from "
-                                        "existing panel reaction after reconnect"
-                                    ),
+                                    for user in user_batch
                                 )
-                            except discord.HTTPException:
-                                logger.exception(
-                                    "Failed to restore notification role %s "
-                                    "for member %s",
-                                    role_id,
-                                    user.id,
-                                )
-                                continue
-                            added_count += 1
+                            )
+                            added_count += sum(results)
                     except discord.HTTPException:
                         logger.exception(
                             "Failed to reconcile notification role %s "
@@ -244,17 +239,71 @@ class NotifyRole(commands.Cog):
 
                     logger.info(
                         "Reconciled notification role %s from reaction %s "
-                        "on message %s: checked %s member(s), restored %s role(s)",
+                        "on message %s: checked %s member(s), restored %s "
+                        "role(s) in %.2f sec",
                         role_id,
                         emoji.id,
                         message.id,
                         scanned_count,
                         added_count,
+                        time.monotonic() - reaction_started_at,
                     )
             except (discord.HTTPException, TypeError):
                 logger.exception(
                     "Failed to reconcile notification roles after reconnect"
                 )
+
+    async def restore_role_for_reacting_user(
+        self,
+        guild: discord.Guild,
+        user: discord.User | discord.Member,
+        role: discord.Role,
+        role_id: int,
+    ) -> bool:
+        if user.bot:
+            return False
+
+        member = (
+            user
+            if isinstance(user, discord.Member)
+            else guild.get_member(user.id)
+        )
+        if member is None:
+            try:
+                member = await guild.fetch_member(user.id)
+            except discord.NotFound:
+                logger.info(
+                    "Skipping notification-role reaction from departed user %s",
+                    user.id,
+                )
+                return False
+            except discord.HTTPException:
+                logger.exception(
+                    "Failed to fetch member %s while reconciling "
+                    "notification role %s",
+                    user.id,
+                    role_id,
+                )
+                return False
+
+        if role in member.roles:
+            return False
+        try:
+            await member.add_roles(
+                role,
+                reason=(
+                    "Restored notification role from "
+                    "existing panel reaction after reconnect"
+                ),
+            )
+        except discord.HTTPException:
+            logger.exception(
+                "Failed to restore notification role %s for member %s",
+                role_id,
+                user.id,
+            )
+            return False
+        return True
 
     @commands.Cog.listener()
     async def on_raw_reaction_add(
