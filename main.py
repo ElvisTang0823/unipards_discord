@@ -173,8 +173,9 @@ class RateLimitedCommandTree(app_commands.CommandTree):
             return False
 
         is_create = command.name in CREATE_COMMANDS
+        is_ask = command.name == "ask"
         if (
-            is_create
+            (is_create or is_ask)
             and UPDATE_OWNER_ID is not None
             and interaction.user.id == UPDATE_OWNER_ID
         ):

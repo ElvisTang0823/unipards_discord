@@ -61,6 +61,7 @@
 
    ```env
    DISCORD_TOKEN=你的BotToken
+   GEMINI_API_KEY=你的GeminiAPI金鑰
    GAS_CONFIG_URL=https://script.google.com/macros/s/你的部署ID/exec
    GAS_BOOTSTRAP_OWNER_ID=啟動通知用Discord使用者ID
    UPDATE_BRANCH=master
@@ -88,6 +89,22 @@
       | TEMP_CHANNEL_ENTRY_ID | 臨時群組入口頻道 ID |
       | TEMP_VOICE_TRIGGER_CHANNEL_ID | 臨時語音入口頻道 ID |
       | UPDATE_OWNER_ID | 更新管理員 Discord 使用者 ID |
+      | FRC_ASK_MODEL | `/ask` 使用的 Gemini 模型；建議值：`gemini-3.5-flash-lite` |
+      | FRC_ASK_ENABLED | 是否啟用 `/ask`；建議初次上線值：`false` |
+      | FRC_ASK_MAX_USER_HOUR | 每位使用者每小時 `/ask` 上限；建議值：`10` |
+      | FRC_ASK_MAX_USER_DAY | 每位使用者每日 `/ask` 上限；建議值：`30` |
+      | FRC_ASK_MAX_GLOBAL_MINUTE | Bot 每分鐘 `/ask` 全域上限；建議值：`12`（官方免費額度為 15 RPM，預留 3 次餘裕） |
+      | FRC_ASK_MAX_GLOBAL_HOUR | Bot 每小時 `/ask` 全域上限；建議值：`300`（仍須同時遵守每分鐘及每日額度） |
+      | FRC_ASK_MAX_GLOBAL_DAY | Bot 每日 `/ask` 全域上限；建議值：`450`（官方免費額度為 500 RPD，預留 50 次餘裕） |
+      | FRC_ASK_CACHE_HOURS | `/ask` 問題快取有效時間（小時）；建議值：`24` |
+      | FRC_ASK_MAX_CONTEXT_CHUNKS | 每次送至 Gemini 的文件片段數量；建議值：`8` |
+      | FRC_ASK_MAX_TPM_ESTIMATE | Bot 每分鐘估算輸入／輸出 Token 上限；建議值：`200000`（官方免費額度為 250K TPM，預留 50K） |
+      | FRC_ASK_EMBEDDING_ENABLED | 是否啟用 Gemini 語意向量搜尋；建議值：`true` |
+      | FRC_ASK_EMBEDDING_MODEL | Gemini Embedding 模型優先清單，可填多個逗號分隔值；建議值：`gemini-embedding-2,gemini-embedding-001` |
+      | FRC_ASK_SEMANTIC_MIN_SCORE | 語意相似度最低門檻；建議值：`0.45`（範圍0到1） |
+      | FRC_ASK_TIMEOUT_SECONDS | Gemini API 逾時時間（秒）；建議值：`30` |
+
+      上述 `/ask` 相關 GAS 欄位的程式預設為：功能停用、生成模型為 `gemini-3.5-flash-lite`、Embedding 優先清單為 `gemini-embedding-2,gemini-embedding-001`、語意向量搜尋停用、相似度門檻為 `0.45`。可填多個逗號分隔的 Embedding 模型；程式會依順序嘗試，超額或失敗時自動切到下一個。重新啟動後若成功使用另一模型，新的切片向量會依實際模型分開保存。未設定時仍會使用關鍵字與規則檢索。
 
       請將 `value` 欄設為**純文字**，避免試算表將 Discord ID 當數字轉換。推播面板需將 `NOTIFY_ROLE_ID` 與 `NOTIFY_ROLE_EMOJI_ID` 設為各含四個逗號分隔值的陣列，依表格順序一一對應；表情 ID 依序對應 TU、FB、TBA、BOT 自訂表情。GAS 會動態讀取所有設定列，不會限定設定名稱：任何一列的 `value` 含逗號時，都會拆成 JSON 字串陣列；沒有逗號時則輸出單一字串。例如 `RSS_CHANNEL_ID` 的值 `123,456` 會成為 `{"RSS_CHANNEL_ID":["123","456"]}`。新增變數列後，Bot 程式應透過 `get_gas_config("變數名稱")` 從 GAS JSON 設定讀取，**不得改從 `.env` 或 `os.getenv` 讀取功能所需的 ID／設定**；刪除不再使用的列也不需修改 GAS。
    3. 在 Apps Script 選取 **部署 → 新增部署 → 網頁應用程式**，執行身分選「我」，存取權選「所有人」，部署後複製以 `/exec` 結尾的網址填入 `.env` 的 `GAS_CONFIG_URL`。這是公開端點；任何取得網址的人都能讀取 JSON 中的 Discord ID，請勿在試算表放 Token、密碼或其他機密。
@@ -156,6 +173,18 @@ Remove-Item Env:BOT_COGS
 
 ## 目前指令
 
+### FRC `/ask`
+
+- `/ask` 僅使用最新賽季官方 FRC Game Manual PDF 與官方 Team Update 合併 PDF 回答規則問題，不逐篇下載單獨的 Team Update PDF。
+- 新年度的兩份來源完成索引後會取代舊年度的啟用來源；舊資料保留於資料庫但不再參與檢索。
+- 不使用 FIRST Q&A、中文翻譯或未列為官方來源的網站。
+- 詢問指定 Team Update 編號時（例如 `Team Update 12`），會優先搜尋合併 PDF 中該編號的片段。
+- 回答固定區分結論、相關規則、來源與信心程度；找不到文件證據時不得自行補充規則。
+- `/ask` 不負責賽季任務、戰術建議、隊伍判斷、歷年規則比較或未收錄來源的問題。
+- `GEMINI_API_KEY` 必須留在 `.env`；模型與配額等功能設定由 GAS 的 `BotConfig` 動態提供，不得放入公開設定或日誌。
+- `/ask` 回覆會依固定格式分段，單段約 1,900 字元；來源連結與規則編號不會被切斷。
+- FRC `/ask` 可設定個人每小時／每日、全域每分鐘／小時／每日配額及快取時間；官方免費額度建議保留 RPM、RPD與TPM餘裕。
+
 - `!ping`：回覆 Bot 的延遲。
 - `/info`：在伺服器任何頻道讀取 `commands.json` 並以私人回覆分頁顯示可用指令，可透過上一頁／下一頁按鈕翻頁。可提供指令名稱（例如 `/info command:/create-vote`）查詢單一指令的用法與說明。
 - `/system`：以私人 Embed 顯示「雲豹的窩」、「倉儲系統」與「報帳系統」的連結按鈕。Discord 的直接連結按鈕固定為灰色。
@@ -172,7 +201,7 @@ Bot 也會每分鐘檢查 FIRST FRC 的 Team Update 頁面，依連結文字辨�
 
 加入指定語音入口頻道（`1556272392458735668`）會自動建立個人語音頻道並將成員移入；頻道空置後會自動刪除。自動建頻的建立者資料存放於 `channel_owners` 資料表。
 
-啟動時會自動載入 `cogs/` 內的 Cog，並在專案內的 PostgreSQL 資料庫建立 `bot_settings`、`channel_owners`、`vote_polls`、`vote_ballots`、`signup_events`、`signup_members`、`order_events`、`order_participants`、`command_rate_limits`、`first_rss_items`、`first_rss_history_scans` 與 `team_update_items` 資料表。
+啟動時會自動載入 `cogs/` 內的 Cog，並在專案內的 PostgreSQL 資料庫建立 `bot_settings`、`channel_owners`、`vote_polls`、`vote_ballots`、`signup_events`、`signup_members`、`order_events`、`order_participants`、`command_rate_limits`、`first_rss_items`、`first_rss_history_scans`、`team_update_items`、`frc_manual_documents`、`frc_manual_chunks`、`frc_manual_ingestions`、`frc_ask_usage` 與 `frc_ask_cache` 資料表。獨立的 FRC `/ask` 資料系統位於 `cogs/frc_manual/`，不是 `cogs/notifies/`；其中 `frc_manual.py` 每24小時探索官方 Season Materials、驗證官方 PDF網域並安全建立 Manual 索引，`retrieval.py` 負責問題正規化、規則優先搜尋及安全上下文組裝。
 每位使用者（跨伺服器）的非建立指令共用「任一滾動 1 秒最多 2 次」限流；`/create-channel`、`/create-vote`、`/create-signup`、`/create-order` 共用每小時一次限流，且不另設伺服器活動上限。限制在 PostgreSQL 中原子記錄，可跨 Bot 重啟及多個 Bot 程序生效。資料庫操作使用最多 4 個背景工作者及有界佇列；佇列滿載時會拒絕新資料庫工作，不會無限制累積。此限制只約束指令執行，不限制按鈕、選單、表單、反應事件或到達 Discord／主機的網路流量，也不能取代 Discord 或主機商的 DDoS 防護。
 Slash Command 會在啟動時同步至 Discord；新增或修改指令後，請同步更新 `commands.json`。
 啟動時會重新同步目前載入的全域斜線指令定義，令 Discord 端與程式保持一致；並移除每個已加入伺服器內與目前全域指令同名的伺服器專屬指令，避免舊版本遮蔽新版。未載入的全域舊指令會由全域同步移除。

@@ -16,6 +16,11 @@
       "description": "以私人 Embed 顯示雲豹的窩、倉儲與報帳系統連結按鈕。"
     },
     {
+      "name": "/ask",
+      "usage": "/ask <問題>",
+      "description": "查詢最新賽季 FRC 官方 Game Manual 與 Team Update 合併檔，並提供具規則來源的回答。需啟用 FRC_ASK_ENABLED。"
+    },
+    {
       "name": "/create-channel",
       "usage": "/create-channel <頻道類型> [頻道名稱]",
       "description": "在機器人儀錶板頻道建立私聊群或活動討論群。"
