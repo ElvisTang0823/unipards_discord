@@ -1,4 +1,5 @@
 import asyncio
+import ast
 import logging
 import math
 import os
@@ -43,6 +44,28 @@ BOOTSTRAP_OWNER_ID = required_bootstrap_owner_id()
 UPDATE_OWNER_ID: int | None = None
 
 logger = logging.getLogger(__name__)
+
+
+def discover_cog_modules(cogs_dir: Path) -> dict[str, str]:
+    cog_modules: dict[str, str] = {}
+    for cog_file in cogs_dir.rglob("*.py"):
+        if cog_file.name == "__init__.py" or cog_file.name.startswith("_"):
+            continue
+
+        module = ast.parse(
+            cog_file.read_text(encoding="utf-8"),
+            filename=str(cog_file),
+        )
+        if not any(
+            isinstance(node, ast.AsyncFunctionDef) and node.name == "setup"
+            for node in module.body
+        ):
+            continue
+
+        cog_modules[cog_file.stem] = ".".join(
+            cog_file.relative_to(cogs_dir).with_suffix("").parts
+        )
+    return cog_modules
 
 
 def configure_logging() -> Path:
@@ -256,14 +279,7 @@ class DiscordBot(commands.Bot):
         await cleanup_command_rate_limits(database)
         self.cleanup_rate_limits.start()
 
-        cog_modules = {
-            cog_file.stem: ".".join(
-                cog_file.relative_to(BASE_DIR).with_suffix("").parts
-            )
-            for cog_file in COGS_DIR.rglob("*.py")
-            if cog_file.name != "__init__.py"
-            and not cog_file.name.startswith("_")
-        }
+        cog_modules = discover_cog_modules(COGS_DIR)
         available_cogs = set(cog_modules)
         configured_cogs = os.getenv("BOT_COGS")
         if configured_cogs is None:
