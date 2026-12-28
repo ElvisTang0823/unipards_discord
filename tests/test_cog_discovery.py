@@ -1,3 +1,4 @@
+import importlib.util
 import os
 import unittest
 from unittest.mock import patch
@@ -11,8 +12,11 @@ class CogDiscoveryTests(unittest.TestCase):
         cog_modules = main.discover_cog_modules(main.COGS_DIR)
 
         self.assertNotIn("discord_reply", cog_modules)
-        self.assertEqual(cog_modules["ask"], "frc_manual.ask")
-        self.assertEqual(cog_modules["frc_manual"], "frc_manual.frc_manual")
+        self.assertEqual(cog_modules["ask"], "cogs.frc_manual.ask")
+        self.assertEqual(cog_modules["frc_manual"], "cogs.frc_manual.frc_manual")
+        for module_name in cog_modules.values():
+            with self.subTest(module_name=module_name):
+                self.assertIsNotNone(importlib.util.find_spec(module_name))
 
 
 if __name__ == "__main__":

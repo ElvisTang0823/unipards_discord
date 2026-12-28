@@ -63,7 +63,7 @@ def discover_cog_modules(cogs_dir: Path) -> dict[str, str]:
             continue
 
         cog_modules[cog_file.stem] = ".".join(
-            cog_file.relative_to(cogs_dir).with_suffix("").parts
+            cog_file.relative_to(cogs_dir.parent).with_suffix("").parts
         )
     return cog_modules
 
