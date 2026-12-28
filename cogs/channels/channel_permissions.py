@@ -79,24 +79,47 @@ class ChannelPermissions(commands.Cog):
     def protected_targets(
         self,
         channel: discord.abc.GuildChannel,
-        owner_id: int,
-    ) -> tuple[discord.Role | discord.Member | discord.Object, ...]:
+        owner: discord.Member,
+    ) -> tuple[discord.Role | discord.Member, ...]:
         bot_member = channel.guild.me
-        owner = channel.guild.get_member(owner_id) or discord.Object(id=owner_id)
         if bot_member is None:
             return (channel.guild.default_role, owner)
         return (bot_member, channel.guild.default_role, owner)
 
+    async def resolve_owner_member(
+        self,
+        channel: discord.abc.GuildChannel,
+        owner_id: int,
+    ) -> discord.Member | None:
+        owner = channel.guild.get_member(owner_id)
+        if owner is not None:
+            return owner
+
+        try:
+            return await channel.guild.fetch_member(owner_id)
+        except discord.NotFound:
+            logger.warning(
+                "Owner %s is no longer a member of the server for channel %s",
+                owner_id,
+                channel.id,
+            )
+        except discord.HTTPException:
+            logger.exception(
+                "Unable to fetch owner %s for generated channel %s",
+                owner_id,
+                channel.id,
+            )
+        return None
+
     def prepare_protected_overwrites(
         self,
         channel: discord.TextChannel | discord.VoiceChannel,
-        owner_id: int,
+        owner: discord.Member,
     ) -> None:
         expected = {
             target.id: channel.overwrites_for(target)
-            for target in self.protected_targets(channel, owner_id)
+            for target in self.protected_targets(channel, owner)
         }
-        owner = channel.guild.get_member(owner_id) or discord.Object(id=owner_id)
         owner_overwrite = channel.overwrites_for(owner)
         owner_permissions = (
             ("view_channel", "send_messages", "read_message_history")
@@ -107,7 +130,7 @@ class ChannelPermissions(commands.Cog):
             setattr(owner_overwrite, permission, True)
         owner_overwrite.manage_permissions = True
         owner_overwrite.manage_channels = False
-        expected[owner_id] = owner_overwrite
+        expected[owner.id] = owner_overwrite
 
         bot_member = channel.guild.me
         if bot_member is not None:
@@ -126,9 +149,8 @@ class ChannelPermissions(commands.Cog):
     async def ensure_owner_permissions(
         self,
         channel: discord.TextChannel | discord.VoiceChannel,
-        owner_id: int,
+        owner: discord.Member,
     ) -> bool:
-        owner = channel.guild.get_member(owner_id) or discord.Object(id=owner_id)
         overwrite = channel.overwrites_for(owner)
         required_permissions = (
             ("view_channel", "send_messages", "read_message_history")
@@ -206,7 +228,6 @@ class ChannelPermissions(commands.Cog):
     async def remove_other_manage_channel_grants(
         self,
         channel: discord.TextChannel | discord.VoiceChannel,
-        owner_id: int,
     ) -> bool:
         bot_member = channel.guild.me
         bot_id = bot_member.id if bot_member is not None else None
@@ -243,13 +264,14 @@ class ChannelPermissions(commands.Cog):
         channel: discord.TextChannel | discord.VoiceChannel,
         owner_id: int,
     ) -> bool:
-        self.prepare_protected_overwrites(channel, owner_id)
-        owner_permissions_set = await self.ensure_owner_permissions(channel, owner_id)
+        owner = await self.resolve_owner_member(channel, owner_id)
+        if owner is None:
+            return False
+
+        self.prepare_protected_overwrites(channel, owner)
+        owner_permissions_set = await self.ensure_owner_permissions(channel, owner)
         bot_permissions_set = await self.ensure_bot_permissions(channel)
-        other_grants_removed = await self.remove_other_manage_channel_grants(
-            channel,
-            owner_id,
-        )
+        other_grants_removed = await self.remove_other_manage_channel_grants(channel)
         return (
             owner_permissions_set
             and bot_permissions_set
@@ -284,16 +306,20 @@ class ChannelPermissions(commands.Cog):
         if owner_id is None:
             return
 
+        owner = await self.resolve_owner_member(after, owner_id)
+        if owner is None:
+            return
+
         expected = self.protected_overwrites.setdefault(
             after.id,
             {
                 target.id: before.overwrites_for(target)
-                for target in self.protected_targets(before, owner_id)
+                for target in self.protected_targets(before, owner)
             },
         )
         targets = {
             target.id: target
-            for target in self.protected_targets(after, owner_id)
+            for target in self.protected_targets(after, owner)
         }
         for target_id, overwrite in expected.items():
             target = targets.get(target_id)
@@ -312,8 +338,8 @@ class ChannelPermissions(commands.Cog):
                     target_id,
                 )
 
-        await self.ensure_owner_permissions(after, owner_id)
-        await self.remove_other_manage_channel_grants(after, owner_id)
+        await self.ensure_owner_permissions(after, owner)
+        await self.remove_other_manage_channel_grants(after)
 
     @commands.Cog.listener()
     async def on_guild_channel_delete(
