@@ -84,8 +84,16 @@ class FRCDiscordReplyTests(unittest.TestCase):
             FRC_FIXED_REPLIES.cache_or_database_busy,
         )
 
-        self.assertTrue(all("結論：" in reply for reply in replies))
-        self.assertTrue(all("來源：" in reply for reply in replies))
+        self.assertEqual(
+            FRC_FIXED_REPLIES.no_evidence,
+            "目前提供的官方文件中找不到相關內容。",
+        )
+        self.assertTrue(
+            all("結論：" in reply for reply in replies[1:])
+        )
+        self.assertTrue(
+            all("來源：" in reply for reply in replies[1:])
+        )
 
 
 if __name__ == "__main__":

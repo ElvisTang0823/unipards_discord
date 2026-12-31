@@ -20,10 +20,7 @@ class FixedFRCReplies:
 
 FRC_FIXED_REPLIES = FixedFRCReplies(
     no_evidence=(
-        "結論：找不到目前官方 Game Manual 的相關證據。\n"
-        "相關規則：無。\n"
-        "來源：官方賽季 Game Manual。\n"
-        "信心程度：低；不自行推測。"
+        "目前提供的官方文件中找不到相關內容。"
     ),
     document_not_indexed=(
         "結論：目前賽季的 Game Manual 尚未完成索引。\n"

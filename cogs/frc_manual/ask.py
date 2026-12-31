@@ -48,7 +48,7 @@ from database import (
 
 logger = logging.getLogger(__name__)
 NO_EVIDENCE_REPLY = FRC_FIXED_REPLIES.no_evidence
-FRC_ASK_CACHE_VERSION = "section-summary-context-v4"
+FRC_ASK_CACHE_VERSION = "section-summary-context-v6"
 
 
 def _gemini_error_reply(error: GeminiError) -> str:
@@ -308,7 +308,6 @@ class FRCAsk(commands.Cog):
                 normalized_question,
                 season,
                 context,
-                source_urls,
             )
             async with self._gemini_semaphore:
                 gemini_task = asyncio.create_task(

@@ -136,30 +136,33 @@ class GeminiPromptTests(unittest.TestCase):
         values = extract_embedding_values_fallback(body)
         self.assertEqual(values, [-0.02504118, 0.020742714])
 
-    def test_prompt_allows_markdown_and_short_inline_citations(self) -> None:
+    def test_prompt_requests_concise_summary_without_citations(self) -> None:
         prompt = build_gemini_prompt(
             "R101 是否允許？",
             2026,
             "[Game Manual｜2026｜p.12｜R101]\n規則文字",
-            ["https://www.firstinspires.org/manual.pdf"],
         )
 
         self.assertIn("使用者問題：R101 是否允許？", prompt)
         self.assertIn("賽季：2026", prompt)
-        self.assertIn("可使用 Markdown", prompt)
-        self.assertIn("(Game Manual, p. 92)", prompt)
-        self.assertIn("不要另列來源清單", prompt)
+        self.assertIn("直接摘要回答", prompt)
+        self.assertIn("避免免責聲明", prompt)
+        self.assertIn("清楚標示「推測：」", prompt)
+        self.assertIn("清楚以「推測：」標明", prompt)
+        self.assertIn("頁碼引用", prompt)
+        self.assertNotIn("需區分是否為推論", prompt)
+        self.assertNotIn("只根據片段中標示的來源名稱與頁碼引用", prompt)
 
     def test_no_context_prompt_forbids_guessing(self) -> None:
         prompt = build_gemini_prompt(
             "不存在的規則",
             2026,
             "",
-            [],
         )
 
         self.assertIn("檔案證據：無相關內容", prompt)
         self.assertIn("不得自行補充規則", prompt)
+        self.assertIn("簡短說明", prompt)
 
 
 class GeminiClientTests(unittest.IsolatedAsyncioTestCase):

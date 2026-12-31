@@ -20,11 +20,10 @@ GEMINI_BASE_URL = (
 )
 GEMINI_RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
 GEMINI_ANSWER_STYLE = (
-    "直接回答並依內容需要完整說明，不必刻意限制句數。"
-    "可使用 Markdown（例如粗體或清單）改善可讀性，依內容自然排版。"
-    "避免重複描述同一件事；規則編號融入答案。"
-    "在相關敘述旁用括號簡短標註最相關來源，例如「(Game Manual, p. 92)」"
-    "或「(Team Update, p. 42)」，不要另列來源清單，也不可輸出完整章節路徑。"
+    "用繁體中文直接摘要回答，先給重點，必要時使用精簡條列，可使用 Markdown 語法改善可讀性。"
+    "避免免責聲明、信心等級、重複內容、來源清單、頁碼引用與引用註記，但可簡單註記資料來源的章節。"
+    "可根據片段中的規則合理推測；所有推測內容都必須讓讀者明白這是推測的想法。"
+    "不得把推測寫成明確規定，也不得加入片段無法支持的猜測。"
 )
 
 
@@ -132,39 +131,28 @@ def build_gemini_prompt(
     question: str,
     season: int,
     context: str,
-    source_urls: list[str],
 ) -> str:
-    sources = "\n".join(
-        dict.fromkeys(
-            url
-            for url in source_urls
-            if url
-            and url.casefold().startswith("https://")
-        )
-    )
     if not context.strip():
         return (
             "你只能回答官方 FRC Game Manual 的規則問題。\n"
             f"賽季：{season}\n"
             f"使用者問題：{question}\n"
             "檔案證據：無相關內容。\n"
-            "不得自行補充規則；不得推測。\n"
+            "不得自行補充規則或猜測；若文件沒有答案，簡短說明即可。\n"
             f"{GEMINI_ANSWER_STYLE}\n"
-            "直接說明目前提供的官方文件沒有找到可確認答案的證據。"
+            "簡短說明目前提供的官方文件找不到相關答案。"
         )
 
     return (
         "你只能根據以下官方 FRC Game Manual 片段回答規則問題。\n"
-        "不得使用未提供的來源，不得推測、不補充規則、不使用歷年規則。\n"
-        "明確區分「明確規定」與「推論」。找不到證據時明確說明。\n"
+        "不得使用未提供的來源或套用歷年規則；不得把片段沒有的內容說成規定。\n"
+        "只回答問題所需的內容；若根據片段可合理推測，清楚標明為推測；"
+        "若連合理推測也缺乏依據，簡短說明找不到相關資訊。\n"
         f"{GEMINI_ANSWER_STYLE}\n"
         f"賽季：{season}\n"
         f"使用者問題：{question}\n\n"
         "Manual 片段：\n"
-        f"{context}\n\n"
-        "允許的原始來源：\n"
-        f"{sources or '無'}\n\n"
-        "只根據片段中標示的來源名稱與頁碼引用；不得虛構或推測頁碼。"
+        f"{context}"
     )
 
 
