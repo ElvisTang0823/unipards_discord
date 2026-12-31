@@ -39,14 +39,16 @@ from database import (
     frc_question_hash,
     get_frc_ask_cache,
     get_latest_enabled_frc_season,
+    get_frc_manual_chunks_for_summaries,
     save_frc_ask_cache,
     search_frc_manual_chunks,
     search_semantic_frc_manual_chunks,
+    search_semantic_frc_manual_section_summaries,
 )
 
 logger = logging.getLogger(__name__)
 NO_EVIDENCE_REPLY = FRC_FIXED_REPLIES.no_evidence
-FRC_ASK_CACHE_VERSION = "paragraph-citations-v3"
+FRC_ASK_CACHE_VERSION = "section-summary-context-v4"
 
 
 def _gemini_error_reply(error: GeminiError) -> str:
@@ -174,6 +176,8 @@ class FRCAsk(commands.Cog):
             )
             keyword_hit_count = len(rows)
             semantic_rows: list[dict[str, object]] = []
+            summary_rows: list[dict[str, object]] = []
+            summary_chunk_rows: list[dict[str, object]] = []
             used_embedding_model = (
                 "team-update-number-filter"
                 if team_update_numbers
@@ -197,6 +201,22 @@ class FRCAsk(commands.Cog):
                         used_embedding_model,
                         config.semantic_min_score,
                     )
+                    summary_rows = (
+                        await search_semantic_frc_manual_section_summaries(
+                            self.bot.database,
+                            season,
+                            query_vectors[0],
+                            config.max_context_chunks,
+                            used_embedding_model,
+                            config.semantic_min_score,
+                        )
+                    )
+                    summary_chunk_rows = (
+                        await get_frc_manual_chunks_for_summaries(
+                            self.bot.database,
+                            summary_rows,
+                        )
+                    )
                 except (GeminiError, aiohttp.ClientError, asyncio.TimeoutError) as embedding_error:
                     used_embedding_model = "unavailable"
                     if isinstance(embedding_error, GeminiError):
@@ -209,22 +229,32 @@ class FRCAsk(commands.Cog):
                             "FRC /ask semantic fallback unavailable: %s",
                             type(embedding_error).__name__,
                         )
-            rows = merge_frc_search_results(
+            direct_rows = merge_frc_search_results(
                 rows,
                 semantic_rows,
                 limit=config.max_context_chunks,
             )
+            rows = merge_frc_search_results(
+                direct_rows,
+                summary_chunk_rows,
+                limit=config.max_context_chunks,
+            )
             logger.info(
                 "FRC /ask retrieval season=%s keyword_hits=%s "
-                "semantic_hits=%s embedding_model=%s",
+                "semantic_hits=%s summary_hits=%s summary_source_hits=%s "
+                "context_chunks=%s embedding_model=%s",
                 season,
                 keyword_hit_count,
                 len(semantic_rows),
+                len(summary_rows),
+                len(summary_chunk_rows),
+                len(rows),
                 used_embedding_model,
             )
             context, chunks = build_frc_context(
                 rows,
                 max_chunks=config.max_context_chunks,
+                max_chars=config.max_context_chars,
             )
             if not chunks:
                 reply = format_frc_ask_reply(

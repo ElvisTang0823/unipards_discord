@@ -97,7 +97,8 @@
       | FRC_ASK_MAX_GLOBAL_HOUR | Bot 每小時 `/ask` 全域上限；建議值：`300`（仍須同時遵守每分鐘及每日額度） |
       | FRC_ASK_MAX_GLOBAL_DAY | Bot 每日 `/ask` 全域上限；建議值：`450`（官方免費額度為 500 RPD，預留 50 次餘裕） |
       | FRC_ASK_CACHE_HOURS | `/ask` 問題快取有效時間（小時）；建議值：`24` |
-      | FRC_ASK_MAX_CONTEXT_CHUNKS | 每次送至 Gemini 的文件片段數量；建議值：`8` |
+      | FRC_ASK_MAX_CONTEXT_CHUNKS | 每次送至 Gemini 的文件片段數量；建議值：`16` |
+      | FRC_ASK_MAX_CONTEXT_CHARS | 每次送至 Gemini 的原文總字元上限；建議值：`30000` |
       | FRC_ASK_MAX_TPM_ESTIMATE | Bot 每分鐘估算輸入／輸出 Token 上限；建議值：`200000`（官方免費額度為 250K TPM，預留 50K） |
       | FRC_ASK_EMBEDDING_ENABLED | 是否啟用 Gemini 語意向量搜尋；建議值：`true` |
       | FRC_ASK_EMBEDDING_MODEL | Gemini Embedding 模型優先清單，可填多個逗號分隔值；建議值：`gemini-embedding-2,gemini-embedding-001` |
@@ -177,6 +178,12 @@ Remove-Item Env:BOT_COGS
 
 - `/ask` 僅使用最新賽季官方 FRC Game Manual PDF 與官方 Team Update 合併 PDF 回答規則問題，不逐篇下載單獨的 Team Update PDF。
 - 新年度的兩份來源完成索引後會取代舊年度的啟用來源；舊資料保留於資料庫但不再參與檢索。
+- 官方 PDF 以 MarkItDown 逐頁轉成 Markdown，再按頁碼與規則切塊；Markdown 表格會按列分段並在每段重複表頭。切換解析格式時以 `index_version` 建立新索引與向量，兩份來源全部完成後才啟用新版本；失敗時保留舊版供回退，不參與目前檢索。
+- 索引會額外依章節產生摘要與獨立向量，只用來導覽到相關章節；`/ask` 仍會取回並引用原始片段及頁碼，摘要不會當作答案證據。摘要與來源片段一同分版本保存；未完成摘要或向量時不會啟用新文件。首次摘要生成每 5 秒最多呼叫一次 Gemini，可能需要數分鐘。
+- 摘要首次建立或重建會額外使用 Gemini 生成與 Embedding API；既有來源若摘要內容及模型未變更，後續排程會沿用，不會每天重做。單次 `/ask` 預設最多提供 16 個原文片段、30,000 字元，並可由 `FRC_ASK_MAX_CONTEXT_CHUNKS`、`FRC_ASK_MAX_CONTEXT_CHARS` 調整。
+- 首次部署 Markdown 索引版本時會重新下載、解析目前賽季 PDF，並在向量搜尋啟用時重新呼叫 Gemini Embedding；期間可能產生 API 用量。轉換或向量建立失敗不會啟用不完整的新索引。
+- 文件向量以每批最多 20 段呼叫 Gemini `batchEmbedContents`，減少網路往返；Embedding 配額仍須依各段輸入文字計算。
+- MarkItDown 的表格還原受 PDF 版面及掃描品質影響；目前不啟用 OCR，不能保證每個表格都能正確轉出 Markdown。
 - 不使用 FIRST Q&A、中文翻譯或未列為官方來源的網站。
 - 詢問指定 Team Update 編號時（例如 `Team Update 12`），會優先搜尋合併 PDF 中該編號的片段。
 - 回答固定區分結論、相關規則、來源與信心程度；找不到文件證據時不得自行補充規則。

@@ -45,7 +45,8 @@ class FRCQuestionNormalizationTests(unittest.TestCase):
                 "FRC_ASK_MAX_GLOBAL_MINUTE": "12",
                 "FRC_ASK_MAX_GLOBAL_DAY": "450",
                 "FRC_ASK_MAX_TPM_ESTIMATE": "200000",
-                "FRC_ASK_MAX_CONTEXT_CHUNKS": "8",
+                "FRC_ASK_MAX_CONTEXT_CHUNKS": "16",
+                "FRC_ASK_MAX_CONTEXT_CHARS": "30000",
                 "FRC_ASK_EMBEDDING_ENABLED": "true",
                 "FRC_ASK_EMBEDDING_MODEL": "gemini-embedding-2,gemini-embedding-001",
                 "FRC_ASK_SEMANTIC_MIN_SCORE": "0.45",
@@ -58,7 +59,8 @@ class FRCQuestionNormalizationTests(unittest.TestCase):
             self.assertEqual(config.max_global_minute, 12)
             self.assertEqual(config.max_global_day, 450)
             self.assertEqual(config.max_tpm_estimate, 200_000)
-            self.assertEqual(config.max_context_chunks, 8)
+            self.assertEqual(config.max_context_chunks, 16)
+            self.assertEqual(config.max_context_chars, 30_000)
             self.assertTrue(config.embedding_enabled)
             self.assertEqual(config.embedding_model, "gemini-embedding-2")
             self.assertEqual(
@@ -66,6 +68,17 @@ class FRCQuestionNormalizationTests(unittest.TestCase):
                 ("gemini-embedding-2", "gemini-embedding-001"),
             )
             self.assertEqual(config.semantic_min_score, 0.45)
+        finally:
+            CONFIG_VALUES.clear()
+            CONFIG_VALUES.update(previous)
+
+    def test_context_limits_use_requested_defaults(self) -> None:
+        previous = dict(CONFIG_VALUES)
+        CONFIG_VALUES.clear()
+        try:
+            config = get_frc_ask_config()
+            self.assertEqual(config.max_context_chunks, 16)
+            self.assertEqual(config.max_context_chars, 30_000)
         finally:
             CONFIG_VALUES.clear()
             CONFIG_VALUES.update(previous)

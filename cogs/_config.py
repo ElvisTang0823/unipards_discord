@@ -19,7 +19,8 @@ class FRCAskConfig:
     max_global_hour: int = 300
     max_global_day: int = 450
     cache_hours: int = 24
-    max_context_chunks: int = 8
+    max_context_chunks: int = 16
+    max_context_chars: int = 30_000
     max_tpm_estimate: int = 200_000
     timeout_seconds: int = 30
 
@@ -235,8 +236,14 @@ def get_frc_ask_config() -> FRCAskConfig:
         ),
         max_context_chunks=_optional_gas_int(
             "FRC_ASK_MAX_CONTEXT_CHUNKS",
-            8,
+            16,
             maximum=30,
+        ),
+        max_context_chars=_optional_gas_int(
+            "FRC_ASK_MAX_CONTEXT_CHARS",
+            30_000,
+            minimum=5_000,
+            maximum=100_000,
         ),
         max_tpm_estimate=_optional_gas_int(
             "FRC_ASK_MAX_TPM_ESTIMATE",

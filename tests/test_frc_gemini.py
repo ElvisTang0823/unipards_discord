@@ -1,7 +1,7 @@
 import unittest
 import json
 from collections.abc import AsyncIterator
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock, Mock
 from unittest.mock import patch
 
 from cogs._gas_config import CONFIG_VALUES
@@ -11,8 +11,10 @@ from cogs.frc_manual.gemini import (
     GeminiError,
     GeminiResponse,
     build_gemini_prompt,
+    embed_text_batch,
     embed_texts_with_fallback,
     extract_embedding_values_fallback,
+    parse_embedding_batch_payload,
     parse_embedding_payload,
     read_limited_gemini_body,
 )
@@ -89,6 +91,21 @@ class GeminiEmbeddingPayloadTests(unittest.TestCase):
         )
         self.assertEqual(values, [0.1, 0.2])
 
+    def test_batch_embedding_payload_parses_each_vector(self) -> None:
+        vectors = parse_embedding_batch_payload(
+            {
+                "embeddings": [
+                    {"values": [0.1, 0.2]},
+                    {"values": [0.3, 0.4]},
+                ]
+            },
+            model="gemini-embedding-2",
+            status=200,
+            expected_count=2,
+        )
+
+        self.assertEqual(vectors, [[0.1, 0.2], [0.3, 0.4]])
+
 
 class GeminiPromptTests(unittest.TestCase):
     def test_embedding_payload_supports_embedding_values(self) -> None:
@@ -146,6 +163,49 @@ class GeminiPromptTests(unittest.TestCase):
 
 
 class GeminiClientTests(unittest.IsolatedAsyncioTestCase):
+    async def test_embeddings_use_batch_endpoint_and_preserve_task_type(
+        self,
+    ) -> None:
+        response = MagicMock()
+        response.status = 200
+        response.headers = {"Content-Type": "application/json"}
+        response.read = AsyncMock(
+            return_value=json.dumps(
+                {
+                    "embeddings": [
+                        {"values": [0.1, 0.2]},
+                        {"values": [0.3, 0.4]},
+                    ]
+                }
+            ).encode()
+        )
+        response.__aenter__ = AsyncMock(return_value=response)
+        response.__aexit__ = AsyncMock(return_value=False)
+
+        session = MagicMock()
+        session.__aenter__ = AsyncMock(return_value=session)
+        session.__aexit__ = AsyncMock(return_value=False)
+        session.post = Mock(return_value=response)
+
+        with patch(
+            "cogs.frc_manual.gemini.aiohttp.ClientSession",
+            return_value=session,
+        ):
+            vectors = await embed_text_batch(
+                ["question one", "question two"],
+                model="gemini-embedding-001",
+                api_key="test-key",
+                task="query",
+            )
+
+        self.assertEqual(vectors, [[0.1, 0.2], [0.3, 0.4]])
+        request = session.post.call_args
+        self.assertIn(":batchEmbedContents", request.args[0])
+        self.assertEqual(
+            [item["taskType"] for item in request.kwargs["json"]["requests"]],
+            ["RETRIEVAL_QUERY", "RETRIEVAL_QUERY"],
+        )
+
     def setUp(self) -> None:
         self.previous = dict(CONFIG_VALUES)
         CONFIG_VALUES.clear()
@@ -339,6 +399,31 @@ class GeminiClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(
             [call.kwargs["model"] for call in embed.await_args_list],
             ["primary", "primary", "fallback", "fallback"],
+        )
+
+    async def test_document_embeddings_are_sent_in_small_batches(self) -> None:
+        async def embed_batch(
+            texts: list[str],
+            *,
+            model: str,
+            **kwargs: object,
+        ) -> list[list[float]]:
+            del model, kwargs
+            return [[1.0] for _ in texts]
+
+        with patch(
+            "cogs.frc_manual.gemini.embed_text_batch",
+            new=AsyncMock(side_effect=embed_batch),
+        ) as embed:
+            vectors, _ = await embed_texts_with_fallback(
+                [f"text-{index}" for index in range(41)],
+                models=("model",),
+            )
+
+        self.assertEqual(len(vectors), 41)
+        self.assertEqual(
+            [len(call.args[0]) for call in embed.await_args_list],
+            [20, 20, 1],
         )
 
     async def test_429_falls_back_to_next_model(self) -> None:

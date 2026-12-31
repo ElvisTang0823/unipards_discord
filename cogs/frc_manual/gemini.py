@@ -14,6 +14,7 @@ import aiohttp
 from cogs._config import get_frc_ask_config
 
 GEMINI_MAX_RESPONSE_BYTES = 1024 * 1024
+GEMINI_EMBEDDING_BATCH_SIZE = 20
 GEMINI_BASE_URL = (
     "https://generativelanguage.googleapis.com/v1beta/models"
 )
@@ -252,6 +253,36 @@ def parse_embedding_payload(
     return parsed
 
 
+def parse_embedding_batch_payload(
+    payload: object,
+    *,
+    model: str,
+    status: int,
+    expected_count: int,
+) -> list[list[float]]:
+    if not isinstance(payload, dict):
+        raise GeminiError(
+            f"Gemini Embedding 批次回應結構無效（模型 {model}，HTTP {status}）"
+        )
+
+    embeddings = payload.get("embeddings")
+    if not isinstance(embeddings, list) or len(embeddings) != expected_count:
+        raise GeminiError(
+            "Gemini Embedding 批次回傳數量不一致"
+            f"（模型 {model}，HTTP {status}，"
+            f"預期 {expected_count}，實際 "
+            f"{len(embeddings) if isinstance(embeddings, list) else '無效'}）"
+        )
+    return [
+        parse_embedding_payload(
+            {"embedding": embedding},
+            model=model,
+            status=status,
+        )
+        for embedding in embeddings
+    ]
+
+
 def extract_embedding_values_fallback(
     body: bytes,
 ) -> list[float] | None:
@@ -315,7 +346,7 @@ async def embed_texts_with_fallback(
     models: tuple[str, ...],
     timeout_seconds: float = 30.0,
     task: str = "document",
-    batch_size: int = 100,
+    batch_size: int = GEMINI_EMBEDDING_BATCH_SIZE,
 ) -> tuple[list[list[float]], str]:
     if not models:
         raise GeminiError("沒有可用的 Gemini Embedding 模型")
@@ -365,96 +396,104 @@ async def embed_text_batch(
     if not key:
         raise GeminiError("缺少 GEMINI_API_KEY")
 
+    requests: list[dict[str, object]] = []
+    for text in texts:
+        if model == "gemini-embedding-2":
+            if task == "query":
+                formatted_text = (
+                    "task: question answering | query: "
+                    f"{text[:8_000]}"
+                )
+            else:
+                formatted_text = (
+                    "task: question answering | title: FRC Manual "
+                    f"| text: {text[:8_000]}"
+                )
+        else:
+            formatted_text = text[:8_000]
+
+        requests.append(
+            {
+                "model": f"models/{model}",
+                "content": {
+                    "parts": [{"text": formatted_text}]
+                },
+                **(
+                    {
+                        "taskType": (
+                            "RETRIEVAL_QUERY"
+                            if task == "query"
+                            else "RETRIEVAL_DOCUMENT"
+                        )
+                    }
+                    if model == "gemini-embedding-001"
+                    else {}
+                ),
+            }
+        )
+
     timeout = aiohttp.ClientTimeout(total=timeout_seconds)
     async with aiohttp.ClientSession(timeout=timeout) as session:
-        vectors: list[list[float]] = []
-        for text in texts:
-            if model == "gemini-embedding-2":
-                if task == "query":
-                    formatted_text = (
-                        "task: question answering | query: "
-                        f"{text[:8_000]}"
-                    )
-                else:
-                    formatted_text = (
-                        "task: question answering | title: FRC Manual "
-                        f"| text: {text[:8_000]}"
-                    )
-            else:
-                formatted_text = text[:8_000]
-
-            url = f"{GEMINI_BASE_URL}/{model}:embedContent"
-            async with session.post(
-                url,
-                headers={
-                    "x-goog-api-key": key,
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": f"models/{model}",
-                    "content": {
-                        "parts": [{"text": formatted_text}]
-                    },
-                    **(
-                        {
-                            "taskType": (
-                                "RETRIEVAL_QUERY"
-                                if task == "query"
-                                else "RETRIEVAL_DOCUMENT"
-                            )
-                        }
-                        if model == "gemini-embedding-001"
-                        else {}
-                    ),
-                },
-            ) as response:
-                status = response.status
-                content_type = response.headers.get("Content-Type", "")
-                body_bytes = await response.read()
-                if len(body_bytes) > GEMINI_MAX_RESPONSE_BYTES:
-                    raise GeminiError("Gemini Embedding 回應超過大小上限")
-                if status not in {200}:
-                    raise GeminiError(
-                        f"Gemini Embedding 回應失敗（模型 {model}，HTTP {status}）"
-                    )
-                try:
-                    payload = stdlib_json.loads(
-                        body_bytes.decode("utf-8-sig").strip()
-                    )
-                    values = parse_embedding_payload(
-                        payload,
-                        model=model,
-                        status=status,
-                    )
-                except UnicodeDecodeError:
-                    values = extract_embedding_values_fallback(body_bytes)
-                except stdlib_json.JSONDecodeError:
-                    values = extract_embedding_values_fallback(body_bytes)
-                except GeminiError:
-                    values = extract_embedding_values_fallback(body_bytes)
-                if values is None:
-                    preview = body_bytes[:120].decode(
-                        "utf-8",
-                        errors="replace",
-                    ).replace("\n", " ").strip()
-                    decoded_preview = body_bytes.decode(
-                        "utf-8-sig",
-                        errors="replace",
-                    ).strip()
-                    raise GeminiError(
-                        "Gemini Embedding 回應缺少可解析向量"
-                        f"（模型 {model}，HTTP {status}"
-                        f"，Content-Type {content_type or '未提供'}"
-                        f"，長度 {len(body_bytes)} bytes"
-                        f"，缺右括號 {not decoded_preview.endswith('}')}"
-                        f"，缺右中括號 {decoded_preview.count('[') > decoded_preview.count(']')}"
-                        f"，前綴 {preview[:80] or '空'}）"
-                    )
-            vectors.append(values)
-
-    if len(vectors) != len(texts):
-        raise GeminiError("Gemini Embedding 回傳數量不一致")
-    return vectors
+        url = f"{GEMINI_BASE_URL}/{model}:batchEmbedContents"
+        async with session.post(
+            url,
+            headers={
+                "x-goog-api-key": key,
+                "Content-Type": "application/json",
+            },
+            json={"requests": requests},
+        ) as response:
+            status = response.status
+            content_type = response.headers.get("Content-Type", "")
+            body_bytes = await response.read()
+            if len(body_bytes) > GEMINI_MAX_RESPONSE_BYTES:
+                raise GeminiError("Gemini Embedding 批次回應超過大小上限")
+            if status != 200:
+                raise GeminiError(
+                    "Gemini Embedding 批次回應失敗"
+                    f"（模型 {model}，HTTP {status}）"
+                )
+            try:
+                payload = stdlib_json.loads(
+                    body_bytes.decode("utf-8-sig").strip()
+                )
+                return parse_embedding_batch_payload(
+                    payload,
+                    model=model,
+                    status=status,
+                    expected_count=len(texts),
+                )
+            except (
+                UnicodeDecodeError,
+                stdlib_json.JSONDecodeError,
+                GeminiError,
+            ) as error:
+                values = (
+                    extract_embedding_values_fallback(body_bytes)
+                    if len(texts) == 1
+                    else None
+                )
+                if values is not None:
+                    return [values]
+                decoded_preview = body_bytes.decode(
+                    "utf-8-sig",
+                    errors="replace",
+                ).strip()
+                preview = body_bytes[:120].decode(
+                    "utf-8",
+                    errors="replace",
+                ).replace("\n", " ").strip()
+                raise GeminiError(
+                    "Gemini Embedding 批次回應缺少可解析向量"
+                    f"（模型 {model}，HTTP {status}"
+                    f"，Content-Type {content_type or '未提供'}"
+                    f"，長度 {len(body_bytes)} bytes"
+                    f"，預期向量數 {len(texts)}"
+                    f"，缺右括號 {not decoded_preview.endswith('}')}"
+                    f"，缺右中括號 "
+                    f"{decoded_preview.count('[') > decoded_preview.count(']')}"
+                    f"，前綴 {preview[:80] or '空'}）"
+                ) from error
 
 
 class GeminiClient:

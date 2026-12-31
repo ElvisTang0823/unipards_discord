@@ -325,13 +325,13 @@ def _initialize_schema(connection: psycopg.Connection[Any]) -> None:
             season INTEGER NOT NULL,
             source_url TEXT NOT NULL,
             sha256 TEXT NOT NULL,
+            index_version INTEGER NOT NULL DEFAULT 1,
             title TEXT NOT NULL DEFAULT '',
             file_size_bytes BIGINT NOT NULL DEFAULT 0
                 CHECK (file_size_bytes >= 0),
             fetched_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
             enabled BOOLEAN NOT NULL DEFAULT TRUE,
-            last_error TEXT NOT NULL DEFAULT '',
-            UNIQUE (season, sha256)
+            last_error TEXT NOT NULL DEFAULT ''
         )
         """,
         """
@@ -369,6 +369,23 @@ def _initialize_schema(connection: psycopg.Connection[Any]) -> None:
             embedding_json TEXT NOT NULL,
             updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
             PRIMARY KEY (document_id, sort_index)
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS frc_manual_section_summaries (
+            document_id BIGINT NOT NULL
+                REFERENCES frc_manual_documents(id) ON DELETE CASCADE,
+            summary_index INTEGER NOT NULL CHECK (summary_index >= 0),
+            section_path TEXT NOT NULL,
+            page_start INTEGER NOT NULL CHECK (page_start > 0),
+            page_end INTEGER NOT NULL CHECK (page_end >= page_start),
+            source_sort_indexes_json TEXT NOT NULL,
+            source_hash TEXT NOT NULL,
+            summary_text TEXT NOT NULL,
+            embedding_model TEXT NOT NULL,
+            embedding_json TEXT NOT NULL,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            PRIMARY KEY (document_id, summary_index)
         )
         """,
         """
@@ -434,6 +451,20 @@ def _initialize_schema(connection: psycopg.Connection[Any]) -> None:
         "ALTER TABLE frc_manual_chunks "
         "ADD COLUMN IF NOT EXISTS doc_type TEXT NOT NULL DEFAULT 'manual'"
     )
+    connection.execute(
+        "ALTER TABLE frc_manual_documents "
+        "ADD COLUMN IF NOT EXISTS index_version INTEGER NOT NULL DEFAULT 1"
+    )
+    connection.execute(
+        "ALTER TABLE frc_manual_documents "
+        "DROP CONSTRAINT IF EXISTS frc_manual_documents_season_sha256_key"
+    )
+    connection.execute(
+        """
+        CREATE UNIQUE INDEX IF NOT EXISTS idx_frc_manual_documents_version
+        ON frc_manual_documents(season, sha256, index_version)
+        """
+    )
 
 
 def _executemany(
@@ -472,17 +503,18 @@ def upsert_frc_manual_document(
     title: str,
     file_size_bytes: int,
     *,
+    index_version: int = 1,
     enabled: bool = True,
     last_error: str = "",
 ) -> int:
     row = connection.execute(
         """
         INSERT INTO frc_manual_documents (
-            season, source_url, sha256, title, file_size_bytes,
+            season, source_url, sha256, index_version, title, file_size_bytes,
             enabled, last_error, fetched_at
         )
-        VALUES (%s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
-        ON CONFLICT (season, sha256) DO UPDATE SET
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
+        ON CONFLICT (season, sha256, index_version) DO UPDATE SET
             source_url = excluded.source_url,
             title = excluded.title,
             file_size_bytes = excluded.file_size_bytes,
@@ -495,6 +527,7 @@ def upsert_frc_manual_document(
             season,
             source_url,
             sha256,
+            index_version,
             title,
             file_size_bytes,
             enabled,
@@ -510,13 +543,14 @@ def get_frc_manual_document(
     connection: psycopg.Connection[Any],
     season: int,
     sha256: str,
+    index_version: int = 1,
 ) -> dict[str, Any] | None:
     return connection.execute(
         """
         SELECT * FROM frc_manual_documents
-        WHERE season = %s AND sha256 = %s
+        WHERE season = %s AND sha256 = %s AND index_version = %s
         """,
-        (season, sha256),
+        (season, sha256, index_version),
     ).fetchone()
 
 
@@ -558,6 +592,15 @@ def replace_frc_manual_chunks(
         )
         connection.execute(
             "DELETE FROM frc_manual_chunks WHERE document_id = %s",
+            (document_id,),
+        )
+        connection.execute(
+            "DELETE FROM frc_manual_embeddings WHERE document_id = %s",
+            (document_id,),
+        )
+        connection.execute(
+            "DELETE FROM frc_manual_section_summaries "
+            "WHERE document_id = %s",
             (document_id,),
         )
         _executemany(
@@ -669,6 +712,230 @@ def save_frc_manual_embeddings(
                 for sort_index, embedding in embeddings
             ),
         )
+
+
+@database_operation
+def get_frc_manual_section_summaries(
+    connection: psycopg.Connection[Any],
+    document_id: int,
+) -> list[dict[str, Any]]:
+    return list(
+        connection.execute(
+            """
+            SELECT *
+            FROM frc_manual_section_summaries
+            WHERE document_id = %s
+            ORDER BY summary_index
+            """,
+            (document_id,),
+        )
+    )
+
+
+@database_operation
+def save_frc_manual_section_summaries(
+    connection: psycopg.Connection[Any],
+    document_id: int,
+    summaries: list[dict[str, Any]],
+) -> None:
+    for summary in summaries:
+        page_start = int(summary["page_start"])
+        page_end = int(summary["page_end"])
+        source_indexes = summary["source_sort_indexes"]
+        if page_start <= 0 or page_end < page_start:
+            raise ValueError("Invalid FRC manual summary page range")
+        if not isinstance(source_indexes, list) or not source_indexes:
+            raise ValueError("FRC manual summary must reference source chunks")
+        if any(
+            not isinstance(index, int)
+            or isinstance(index, bool)
+            or index < 0
+            for index in source_indexes
+        ):
+            raise ValueError("Invalid FRC manual summary source chunk index")
+        if not summary["summary_text"].strip():
+            raise ValueError("FRC manual summary text must not be empty")
+        if not summary["embedding_model"] or not summary["embedding"]:
+            raise ValueError("FRC manual summary embedding must not be empty")
+
+    with connection.transaction():
+        connection.execute(
+            "DELETE FROM frc_manual_section_summaries "
+            "WHERE document_id = %s",
+            (document_id,),
+        )
+        _executemany(
+            connection,
+            """
+            INSERT INTO frc_manual_section_summaries (
+                document_id, summary_index, section_path, page_start,
+                page_end, source_sort_indexes_json, source_hash,
+                summary_text, embedding_model, embedding_json
+            )
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (
+                (
+                    document_id,
+                    int(summary["summary_index"]),
+                    str(summary["section_path"]),
+                    int(summary["page_start"]),
+                    int(summary["page_end"]),
+                    json.dumps(
+                        summary["source_sort_indexes"],
+                        ensure_ascii=False,
+                    ),
+                    str(summary["source_hash"]),
+                    str(summary["summary_text"]),
+                    str(summary["embedding_model"]),
+                    json.dumps(summary["embedding"], ensure_ascii=False),
+                )
+                for summary in summaries
+            ),
+        )
+
+
+@database_operation
+def search_semantic_frc_manual_section_summaries(
+    connection: psycopg.Connection[Any],
+    season: int,
+    query_embedding: list[float],
+    limit: int,
+    embedding_model: str,
+    min_score: float = 0.4,
+) -> list[dict[str, Any]]:
+    if not query_embedding or limit <= 0:
+        return []
+    rows = list(
+        connection.execute(
+            """
+            SELECT s.*, d.source_url, d.season
+            FROM frc_manual_section_summaries AS s
+            JOIN frc_manual_documents AS d ON d.id = s.document_id
+            WHERE d.enabled = TRUE
+              AND d.season = %s
+              AND s.embedding_model = %s
+            """,
+            (season, embedding_model),
+        )
+    )
+    query_norm = sum(value * value for value in query_embedding) ** 0.5
+    if query_norm == 0:
+        return []
+
+    scored: list[tuple[float, dict[str, Any]]] = []
+    for row in rows:
+        try:
+            embedding = json.loads(str(row["embedding_json"]))
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if (
+            not isinstance(embedding, list)
+            or len(embedding) != len(query_embedding)
+        ):
+            continue
+        try:
+            values = [float(value) for value in embedding]
+        except (TypeError, ValueError):
+            continue
+        dot_product = sum(
+            query_value * summary_value
+            for query_value, summary_value in zip(query_embedding, values)
+        )
+        summary_norm = sum(value * value for value in values) ** 0.5
+        if summary_norm == 0:
+            continue
+        similarity = dot_product / (query_norm * summary_norm)
+        if similarity >= min_score:
+            scored.append((similarity, row))
+
+    scored.sort(
+        key=lambda item: (
+            item[0],
+            -int(item[1]["page_start"]),
+            -int(item[1]["summary_index"]),
+        ),
+        reverse=True,
+    )
+    results: list[dict[str, Any]] = []
+    seen_sections: set[tuple[int, str]] = set()
+    for _, row in scored:
+        key = (int(row["document_id"]), str(row["section_path"]))
+        if key in seen_sections:
+            continue
+        results.append(row)
+        seen_sections.add(key)
+        if len(results) >= min(max(limit, 1), 30):
+            break
+    return results
+
+
+@database_operation
+def get_frc_manual_chunks_for_summaries(
+    connection: psycopg.Connection[Any],
+    summaries: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if not summaries:
+        return []
+    document_ids: list[int] = []
+    sort_indexes: list[int] = []
+    summary_ranks: list[int] = []
+    source_ranks: list[int] = []
+    for summary_rank, summary in enumerate(summaries):
+        try:
+            indexes = json.loads(
+                str(summary["source_sort_indexes_json"])
+            )
+        except (KeyError, json.JSONDecodeError, TypeError) as error:
+            raise RuntimeError(
+                "FRC manual summary has invalid source chunk references"
+            ) from error
+        if not isinstance(indexes, list) or not indexes:
+            raise RuntimeError(
+                "FRC manual summary has invalid source chunk references"
+            )
+        for source_rank, sort_index in enumerate(indexes):
+            if (
+                not isinstance(sort_index, int)
+                or isinstance(sort_index, bool)
+                or sort_index < 0
+            ):
+                raise RuntimeError(
+                    "FRC manual summary has invalid source chunk references"
+                )
+            document_ids.append(int(summary["document_id"]))
+            sort_indexes.append(sort_index)
+            summary_ranks.append(summary_rank)
+            source_ranks.append(source_rank)
+
+    rows = list(
+        connection.execute(
+            """
+            SELECT c.*, d.source_url,
+                   requested.summary_rank, requested.source_rank
+            FROM unnest(
+                %s::bigint[], %s::integer[], %s::integer[], %s::integer[]
+            ) AS requested(document_id, sort_index, summary_rank, source_rank)
+            JOIN frc_manual_chunks AS c
+              ON c.document_id = requested.document_id
+             AND c.sort_index = requested.sort_index
+            JOIN frc_manual_documents AS d ON d.id = c.document_id
+            WHERE d.enabled = TRUE
+            ORDER BY requested.summary_rank, requested.source_rank
+            """,
+            (
+                document_ids,
+                sort_indexes,
+                summary_ranks,
+                source_ranks,
+            ),
+        )
+    )
+    if len(rows) != len(document_ids):
+        raise RuntimeError(
+            "FRC manual summary references missing source chunks"
+        )
+    return rows
 
 
 @database_operation
@@ -1139,17 +1406,17 @@ def activate_frc_manual_document(
 def activate_frc_manual_sources(
     connection: psycopg.Connection[Any],
     season: int,
-    source_urls: list[str],
+    document_ids: list[int],
 ) -> None:
-    if not source_urls:
-        raise ValueError("At least one FRC manual source URL is required")
+    if not document_ids:
+        raise ValueError("At least one staged FRC manual document is required")
     connection.execute(
         """
         UPDATE frc_manual_documents
-        SET enabled = (season = %s AND source_url = ANY(%s::text[]))
+        SET enabled = (season = %s AND id = ANY(%s::bigint[]))
         WHERE enabled = TRUE OR season = %s
         """,
-        (season, source_urls, season),
+        (season, document_ids, season),
     )
     connection.commit()
 

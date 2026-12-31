@@ -8,8 +8,8 @@ from typing import Iterable, Mapping
 from cogs._config import get_frc_ask_config
 
 FRC_MAX_QUESTION_CHARS = 500
-FRC_MAX_CONTEXT_CHARS = 20_000
-FRC_MAX_CONTEXT_CHUNKS = 8
+FRC_MAX_CONTEXT_CHARS = 30_000
+FRC_MAX_CONTEXT_CHUNKS = 16
 FRC_MENTION_PATTERN = re.compile(
     r"<(?:@[!&]?|#)\d+>"
 )
